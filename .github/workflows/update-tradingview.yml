@@ -48,12 +48,14 @@ jobs:
         run: npm run update
 
       - name: Upload debug screenshots
-        if: always()
+        if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: tv-debug
           path: tmp/**/*.png
           if-no-files-found: ignore
+          retention-days: 7
 
       - name: Notify Discord on Success
         if: success()

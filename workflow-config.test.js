@@ -9,6 +9,19 @@ function readRepoFile(relativePath) {
   return fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
 }
 
+test("debug screenshot failures cannot override the updater result", () => {
+  const workflow = readRepoFile(".github/workflows/update-tradingview.yml");
+  const updater = workflow.match(/- name: Run updater[\s\S]*?(?=\n      - name:)/)?.[0];
+  const screenshots = workflow.match(/- name: Upload debug screenshots[\s\S]*?(?=\n      - name:)/)?.[0];
+
+  assert.ok(updater);
+  assert.doesNotMatch(updater, /continue-on-error:\s*true/);
+  assert.ok(screenshots);
+  assert.match(screenshots, /\r?\n        if: failure\(\)\r?\n/);
+  assert.match(screenshots, /\r?\n        continue-on-error: true\r?\n/);
+  assert.match(screenshots, /\r?\n          retention-days: 7\r?\n/);
+});
+
 test("Discord notification steps use the Node helper through an ASCII cmd wrapper", () => {
   const workflow = readRepoFile(".github/workflows/update-tradingview.yml");
   const notificationSections = workflow.match(
