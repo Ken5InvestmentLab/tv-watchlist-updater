@@ -1,0 +1,72 @@
+name: Resend TradingView Success Notification
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "更新完了を確認して通知を再送する実行ID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Verify completed updater
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          if [[ ! "$SOURCE_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::source_run_id must be a numeric Actions run ID"
+            exit 1
+          fi
+          gh run view "$SOURCE_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --json status,workflowName,jobs,url > source-run.json
+          node <<'NODE'
+          const fs = require('node:fs');
+          const run = JSON.parse(fs.readFileSync('source-run.json', 'utf8'));
+          const completed = run.status === 'completed'
+            && run.workflowName === 'TV Watchlist Update (Playwright)'
+            && run.jobs.some(job => job.steps.some(step =>
+              step.name === 'Run updater' && step.conclusion === 'success'));
+          if (!completed) {
+            throw new Error('The source run has no completed successful updater step');
+          }
+          console.log(`Verified completed updater: ${run.url}`);
+          NODE
+
+      - name: Resend success notification
+        env:
+          DISCORD_WEBHOOK_1: ${{ secrets.DISCORD_WEBHOOK_1 }}
+          DISCORD_WEBHOOK_2: ${{ secrets.DISCORD_WEBHOOK_2 }}
+        run: |
+          node <<'NODE'
+          const { sendNotifications } = require('./scripts/notify-discord');
+          (async () => {
+            const result = await sendNotifications({
+              mode: 'success',
+              webhooks: [
+                { name: 'DISCORD_WEBHOOK_1', url: process.env.DISCORD_WEBHOOK_1 || '' },
+                { name: 'DISCORD_WEBHOOK_2', url: process.env.DISCORD_WEBHOOK_2 || '' },
+              ],
+            });
+            if (result.attempted !== 2 || result.sent !== 2) {
+              throw new Error(`Discord resend incomplete: ${result.sent}/2 sent`);
+            }
+          })().catch(error => {
+            console.error(error.message);
+            process.exitCode = 1;
+          });
+          NODE
