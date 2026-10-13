@@ -23,23 +23,27 @@ jobs:
         run: |
           gh label create "auto-fix-needed" \
             --color "FF4444" \
-            --description "Codex 30分監視の自動修復待ち" 2>/dev/null || true
+            --description "Codex平日9:30チェックの自動修復待ち" 2>/dev/null || true
 
       - name: Check for existing auto-fix issue
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          EXISTING=$(gh issue list \
+          ISSUES=$(gh issue list \
             --label "auto-fix-needed" \
             --state open \
-            --json number \
-            --jq length 2>/dev/null || echo "0")
+            --limit 100 \
+            --json number,body)
+          EXISTING=$(echo "$ISSUES" | jq --arg run_url "$RUN_URL" \
+            '[.[] | select(.body | contains($run_url))] | length')
           echo "existing=${EXISTING}" >> "$GITHUB_OUTPUT"
 
       - name: Download and commit debug screenshots
         if: steps.check.outputs.existing == '0'
         id: screenshots
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -68,15 +72,21 @@ jobs:
                   cp "$f" "${TMPDIR_PNGS}/$(basename "$f")"
                 done
 
-                git checkout --orphan debug-screenshots-work
-                git rm -rf . --quiet 2>/dev/null || true
+                if git ls-remote --exit-code --heads origin debug/screenshots >/dev/null; then
+                  git fetch origin debug/screenshots
+                  git checkout -B debug-screenshots-work FETCH_HEAD
+                  git rm -r --ignore-unmatch .debug/ --quiet
+                else
+                  git checkout --orphan debug-screenshots-work
+                  git rm -rf . --quiet
+                fi
 
                 mkdir -p .debug
                 cp "${TMPDIR_PNGS}"/*.png .debug/
 
                 git add .debug/
                 git commit -m "debug: screenshots from run ${RUN_ID}"
-                git push origin HEAD:debug/screenshots --force
+                git push origin HEAD:debug/screenshots
 
                 HAS_SCREENSHOTS="true"
               fi
@@ -91,6 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_EVENT: ${{ github.event.workflow_run.event }}
           RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -103,9 +114,9 @@ jobs:
           fi
 
           if [ "$AUTOFIX_AUTO_MERGE" = "true" ]; then
-            AUTO_MERGE_POLICY="true（Codexは検証成功後に自動マージ・Issueクローズ・main再実行まで進めます）"
+            AUTO_MERGE_POLICY="true（Codexは検証成功後にmainへ修正を反映し、必要な場合だけアップロードを再実行します）"
           else
-            AUTO_MERGE_POLICY="false（Codexは修正PR作成まで進め、PRはレビュー待ちで残します）"
+            AUTO_MERGE_POLICY="false（Codexは原因調査とローカル修正まで進め、自動push・再実行は停止します）"
           fi
 
           BODY=$(cat <<EOF
@@ -119,22 +130,24 @@ jobs:
           ## デバッグスクリーンショット
           ${SCREENSHOT_SECTION}
 
-          ## Codex 30分監視
-          このIssueはCodexアプリの30分監視オートメーションが検知します。
+          ## Codex 平日9:30チェック
+          このIssueはCodexアプリが平日9:30 JSTにチェックします。
 
           GitHub Actions内ではOpenAI APIキーやAI Actionを使いません。Codexがローカルワークスペースで原因調査と修復を行います。
 
           ## 自動マージポリシー
           AUTOFIX_AUTO_MERGE: ${AUTO_MERGE_POLICY}
 
-          - GitHub Variables の \`AUTOFIX_AUTO_MERGE\` が \`true\` の場合: Codexは修正PRを作成し、検証成功後にPRマージ、Issueクローズ、mainワークフロー再実行まで行います。
-          - 未設定または \`true\` 以外の場合: Codexは修正push/PR作成まで行い、PRはレビュー待ちで残します。
+          - \`AUTOFIX_AUTO_MERGE=true\` の場合: Codexは検証済み修正をmainへ直接pushし、実際に失敗したアップロードだけを一度再実行して結果を確認します。
+          - アップロードが既に完了している場合は再実行せず、通知の再送など失敗した後続処理だけを復旧します。
+          - 未設定または \`true\` 以外の場合: 原因調査とローカル修正までで停止します。PRは作成しません。
+          - 詳細手順とリトライ上限は \`.github/codex/updater-autofix.md\` を参照してください。
 
           Retry tracking marker: \`[codex-auto-fix-attempt]\`
           EOF
           )
 
           gh issue create \
-            --title "[auto-fix] ワークフロー失敗: ${RUN_BRANCH}" \
+            --title "[auto-fix] ワークフロー失敗: ${RUN_BRANCH} / run ${RUN_ID}" \
             --label "auto-fix-needed" \
             --body "${BODY}"

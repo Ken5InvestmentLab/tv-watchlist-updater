@@ -24,15 +24,14 @@
 - `setup-local-runner.ps1` also registers the user-level `TVWatchlistEdgeCheck` task for 09:00 daily; `ensure-tradingview-edge.ps1` leaves ordinary Edge untouched and starts or repairs only the updater-owned Edge profile.
 - Keep the per-user Startup launcher and the 09:05 `TVWatchlistLocalRunner` readiness task together: the launcher recovers after a missed logged-out schedule, while the daily task restarts a stopped runner before the 09:17 dispatch when the user session is active.
 - Keep Discord payload construction in `scripts/notify-discord.js` and invoke it through the workflow's ASCII-only `cmd` step. Windows PowerShell 5.1 misreads the runner's UTF-8-without-BOM temporary scripts when inline YAML contains Japanese text or emoji, and the startup-launched runner must not depend on Codex's private `pwsh.exe` path.
-- `autofix.yml` runs after failed main workflow runs, creates one open `auto-fix-needed` issue, and saves screenshots to `debug/screenshots`.
+- `autofix.yml` deduplicates `auto-fix-needed` issues by the failed run URL, not by the existence of an unrelated open issue. Screenshot collection is best-effort and updates `debug/screenshots` without force push.
 - `auto-fix-pr-trigger.yml` runs diagnostics for auto-fix PRs; keep downstream steps gated when no linked issue is found or the retry cap is reached because `exit 0` only ends the current step.
-- Do not add `openai/codex-action`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` to GitHub Actions for auto-repair. Auto-repair is handled by the Codex app automation that checks issues every 30 minutes.
+- Do not add `openai/codex-action`, `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` to GitHub Actions for auto-repair. The existing `tv-watchlist-codex-30` app automation checks failures at 09:30 JST on weekdays.
 - GitHub Actions should only prepare failure context for Codex: issue body, run URL, commit SHA, branch, and screenshot branch.
 - Codex app automation reads GitHub repository variable `AUTOFIX_AUTO_MERGE` before acting.
 - Codex app auto-fix monitoring should not stop for human approval prompts; use non-approval paths such as available GitHub connector APIs and local sandboxed commands, and record a blocker instead of prompting when auth or permission is unavailable.
-- If `AUTOFIX_AUTO_MERGE` is exactly `true`, Codex may repair, push a branch, open/update a PR, verify, merge the PR, close the linked issue, and re-run the main workflow on `main`.
-- If `AUTOFIX_AUTO_MERGE` is unset or not exactly `true`, Codex may repair, push a branch, and open/update a PR, but must leave the PR open for review and must not merge, close the issue, or re-run the main workflow as a completion step.
-- Use `[codex-auto-fix-attempt]` comments for retry tracking in Codex-managed repairs.
+- Follow `.github/codex/updater-autofix.md` for automatic repairs. With `AUTOFIX_AUTO_MERGE=true`, verify then commit and push directly to `main` under the user's Git policy; do not create PRs. Dispatch one production retry only when the updater itself still needs recovery. Otherwise prepare the local repair and stop without automatic push/retry.
+- Coordinate repairs with the ignored `.local-runner/autofix-monitor.lock` and `.local-runner/autofix-state.json`: at most two repair attempts per 30 minutes, four per hour, and three for the same incident including failed retry runs. Preserve in-progress retry IDs across scheduled runs and never reset counts merely because a new Issue was created.
 
 ## TradingView UI Notes
 

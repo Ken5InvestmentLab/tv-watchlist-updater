@@ -16,14 +16,18 @@ notification defaults are not reliable and are never used as the configuration.
 
 This repository is set up for API-key-free auto-repair through Codex app automation.
 
-1. Keep the Codex app automation `TV Watchlist Codex 30分監視` active.
-2. The automation checks for open GitHub issues labeled `auto-fix-needed` every 30 minutes.
+1. Keep the existing Codex app automation `tv-watchlist-codex-30` active.
+2. The automation checks open `auto-fix-needed` issues and the latest updater run at 09:30 JST on weekdays. If that run is still in progress, it waits up to 15 minutes before judging the result.
 3. GitHub Actions does not run `openai/codex-action` and does not require `OPENAI_API_KEY`.
-4. When `TV Watchlist Update (Playwright)` fails, `Auto-Fix Issue on Failure` creates one `auto-fix-needed` issue and saves debug screenshots to the `debug/screenshots` branch.
-5. Codex inspects the issue, workflow logs, and screenshots from the local app session, prepares the smallest durable repair, pushes a repair branch, and opens/updates a PR.
-6. To allow fully automatic merge, set GitHub repository variable `AUTOFIX_AUTO_MERGE=true`.
-7. If `AUTOFIX_AUTO_MERGE` is missing or any value other than `true`, Codex leaves the repair PR open for review.
-8. If `AUTOFIX_AUTO_MERGE=true`, Codex merges the verified repair PR, closes the linked issue, and re-runs the main workflow on `main`.
+4. When `TV Watchlist Update (Playwright)` fails, `Auto-Fix Issue on Failure` creates an `auto-fix-needed` issue for that run. An older open issue does not block the new failure report; screenshot collection is best-effort.
+5. Codex inspects the latest updater result, logs, and screenshots from the canonical local clone, and prepares the smallest durable repair.
+6. With GitHub repository variable `AUTOFIX_AUTO_MERGE=true`, Codex verifies the repair, commits and pushes directly to `main`, then dispatches one updater retry and checks its result. PRs are not created.
+7. If the variable is missing or differs from `true`, Codex stops after investigation and local preparation without automatic push or retry.
+8. A completed update is not repeated to recover a notification or screenshot failure. Notification-only resends use `resend-success-notification.yml` with the original run ID.
+9. Repairs stop after two attempts in 30 minutes, four in one hour, or three for the same incident. The local ignored state file keeps retry IDs and prevents duplicate dispatches; login/OTP/CAPTCHA and session conflicts require manual recovery.
+
+See [the automatic repair procedure](.github/codex/updater-autofix.md). Keep this
+PC and the Codex app running for the local monitor and self-hosted updater.
 
 Enable full auto-merge:
 
