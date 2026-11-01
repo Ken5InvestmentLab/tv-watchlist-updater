@@ -198,6 +198,7 @@ jobs:
           name: tv-debug-routine-${{ steps.pr.outputs.number }}
           path: tmp/**/*.png
           if-no-files-found: ignore
+          retention-days: 2
 
       - name: Report routine result
         if: always() && steps.meta.outputs.issue != '' && steps.retry_cap.outputs.stop != 'true'

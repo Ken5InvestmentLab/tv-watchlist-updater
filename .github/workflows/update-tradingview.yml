@@ -55,7 +55,7 @@ jobs:
           name: tv-debug
           path: tmp/**/*.png
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 2
 
       - name: Notify Discord on Success
         if: success()

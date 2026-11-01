@@ -19,7 +19,7 @@ test("debug screenshot failures cannot override the updater result", () => {
   assert.ok(screenshots);
   assert.match(screenshots, /\r?\n        if: failure\(\)\r?\n/);
   assert.match(screenshots, /\r?\n        continue-on-error: true\r?\n/);
-  assert.match(screenshots, /\r?\n          retention-days: 7\r?\n/);
+  assert.match(screenshots, /\r?\n          retention-days: 2\r?\n/);
 });
 
 test("Discord notification steps use the Node helper through an ASCII cmd wrapper", () => {
