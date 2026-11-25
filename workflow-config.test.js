@@ -59,3 +59,19 @@ test("Edge launcher uses and repairs only the updater-owned non-default profile"
   assert.match(launcher, /Stop-Process -Id \$_\.ProcessId/);
   assert.doesNotMatch(edgeCheck, /Get-Process msedge/);
 });
+
+test("the updater checks a real Edge connection after dependencies and before mutations", () => {
+  const workflow = readRepoFile(".github/workflows/update-tradingview.yml");
+  const launcher = readRepoFile("scripts/start-tradingview-chrome.ps1");
+  const edgeCheck = readRepoFile("scripts/ensure-tradingview-edge.ps1");
+  const install = workflow.indexOf("- name: Install deps");
+  const readiness = workflow.indexOf("- name: Verify dedicated Edge readiness");
+  const updater = workflow.indexOf("- name: Run updater");
+
+  assert.ok(install >= 0 && readiness > install && updater > readiness);
+  assert.match(workflow.slice(readiness, updater), /run: \.\/scripts\/ensure-tradingview-edge\.ps1/);
+  assert.match(launcher, /check-tradingview-cdp\.js/);
+  assert.match(launcher, /Start-Process -FilePath \$edge -WindowStyle Hidden/);
+  assert.match(edgeCheck, /& \$launcher -DebugPort \$DebugPort/);
+  assert.doesNotMatch(edgeCheck, /Invoke-RestMethod/);
+});

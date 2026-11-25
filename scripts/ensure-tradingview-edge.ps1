@@ -4,26 +4,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$endpoint = "http://127.0.0.1:$DebugPort/json/version"
 $launcher = Join-Path $PSScriptRoot "start-tradingview-chrome.ps1"
 
-function Test-EdgeDebugEndpoint {
-  try {
-    Invoke-RestMethod -Uri $endpoint -TimeoutSec 2 | Out-Null
-    return $true
-  } catch {
-    return $false
-  }
-}
-
-if (Test-EdgeDebugEndpoint) {
-  Write-Output "TradingView Edge debugging endpoint is already available."
-  exit 0
-}
-
+# The launcher verifies a real Playwright attachment and repairs only its own
+# profile. A successful /json/version response alone is insufficient.
 & $launcher -DebugPort $DebugPort
-if (-not (Test-EdgeDebugEndpoint)) {
-  throw "Edge was started but the TradingView debugging endpoint was not available."
-}
 
 Write-Output "TradingView Edge is ready for the scheduled updater."

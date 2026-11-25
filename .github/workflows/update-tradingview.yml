@@ -11,8 +11,8 @@ concurrency:
 
 jobs:
   run:
-    # A normal local Edge profile is used via CDP. GitHub-hosted runners
-    # cannot access that interactive profile or its TradingView session.
+    # An updater-owned local Edge profile is used via CDP. GitHub-hosted
+    # runners cannot access that interactive profile or its TradingView session.
     runs-on: [self-hosted, Windows, tv-watchlist]
     timeout-minutes: 25
 
@@ -26,6 +26,10 @@ jobs:
       - name: Install deps
         run: |
           npm ci --no-audit --no-fund
+
+      - name: Verify dedicated Edge readiness
+        shell: powershell
+        run: ./scripts/ensure-tradingview-edge.ps1
 
       - name: Run updater
         env:
