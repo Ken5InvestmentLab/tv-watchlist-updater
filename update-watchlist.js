@@ -47,6 +47,7 @@ const UPDATER_RECOVERY_TAB_MARKER = "tv-watchlist-updater-recovery-owned";
 const UPDATER_TAB_SCAN_TIMEOUT_MS = Number(process.env.UPDATER_TAB_SCAN_TIMEOUT_MS || 1500);
 const UPDATER_TAB_CREATE_TIMEOUT_MS = Number(process.env.UPDATER_TAB_CREATE_TIMEOUT_MS || 15000);
 const UPDATER_TAB_CLOSE_TIMEOUT_MS = Number(process.env.UPDATER_TAB_CLOSE_TIMEOUT_MS || 5000);
+const OPEN_LIST_ROW_SELECTOR = 'div[data-role="list-item"][data-title]';
 
 const WORKDIR = path.resolve(process.cwd(), "tmp");
 const OUT1 = path.join(WORKDIR, "wl1.txt");
@@ -530,6 +531,8 @@ async function handleUnexpectedDialogs(page) {
   for (let i = 0; i < dialogCount; i++) {
     const dialog = dialogs.nth(i);
     if (!(await dialog.isVisible().catch(() => false))) continue;
+    // The Open list chooser also has a Close button. Keep it open for the pending selection.
+    if (await dialog.locator(OPEN_LIST_ROW_SELECTOR).first().isVisible().catch(() => false)) continue;
 
     const errorOk = dialog.getByRole('button', { name: /^(OK|閉じる|Close)$/i }).first();
     if (await errorOk.isVisible().catch(() => false)) {
@@ -963,7 +966,7 @@ async function openListOpenDialog(page) {
   await clickMenuItemByText(page, /リストを開く|Open list/i);
   await page.waitForTimeout(1200);
 
-  const listAnyRow = page.locator('div[data-role="list-item"]').first();
+  const listAnyRow = page.locator(OPEN_LIST_ROW_SELECTOR).first();
   const ok = await listAnyRow.isVisible().catch(() => false);
   if (!ok) {
     await safeScreenshot(page, "open_list_dialog_not_visible");
@@ -1100,7 +1103,7 @@ async function deleteManagedWatchlistsByPrefix(page, prefix, options = {}) {
     await closeOpenListDialogIfVisible(page).catch(() => {});
     await openListOpenDialog(page);
 
-    const rows = page.locator('div[data-role="list-item"][data-title]');
+    const rows = page.locator(OPEN_LIST_ROW_SELECTOR);
     const count = await rows.count().catch(() => 0);
     console.log(`[delete] Dialog rows found (round ${round}): ${count}`);
 
@@ -1152,7 +1155,7 @@ async function deleteManagedWatchlistsByPrefix(page, prefix, options = {}) {
     await openListOpenDialog(page);
 
     // ダイアログ内の行を再取得して削除対象を探す
-    const rows2 = page.locator('div[data-role="list-item"][data-title]');
+    const rows2 = page.locator(OPEN_LIST_ROW_SELECTOR);
     const count2 = await rows2.count().catch(() => 0);
 
     let deleted = false;
