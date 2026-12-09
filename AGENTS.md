@@ -37,6 +37,7 @@
 ## TradingView UI Notes
 
 - In the "Open list" dialog, target rows with `div[data-role="list-item"][data-title]`; plain `div[data-role="list-item"]` also matches sidebar ticker rows.
+- The watchlist menu container can appear before its items. Click the actual Open list menu item without `force` so Playwright waits for it to render and stabilize, then wait for titled chooser rows; a generic Close button is not proof that the chooser is ready.
 - Keep the "Open list" dialog with visible titled rows out of generic dialog dismissal so its Close button cannot remove the pending selection.
 - TradingView hides the delete button for the active watchlist; switch to a non-managed watchlist before deleting managed lists.
 - TradingView also hides deletion for the last created watchlist; built-in flagged lists such as `Red list` do not count, so import and protect one replacement anchor before deleting all old managed lists.

@@ -956,22 +956,27 @@ async function clickMenuItemByText(page, re) {
 // Open list dialog / switch list
 // ==============================
 async function openListOpenDialog(page) {
-  // ダイアログ固有のクローズボタンで判定（サイドバーの list-item と混同しないため）
-  const dialogClose = page.locator('button[data-qa-id="close"]').first();
-  if (await dialogClose.isVisible().catch(() => false)) return;
-
-  const opened = await openWatchlistMenuHard(page, 8);
-  if (!opened) throw new Error("ウォッチリストメニューが開けませんでした");
-
-  await clickMenuItemByText(page, /リストを開く|Open list/i);
-  await page.waitForTimeout(1200);
-
   const listAnyRow = page.locator(OPEN_LIST_ROW_SELECTOR).first();
-  const ok = await listAnyRow.isVisible().catch(() => false);
-  if (!ok) {
-    await safeScreenshot(page, "open_list_dialog_not_visible");
-    throw new Error("『リストを開く…』後、一覧が表示されませんでした");
+  if (await listAnyRow.isVisible().catch(() => false)) return;
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const opened = await openWatchlistMenuHard(page, 8);
+    if (!opened) throw new Error("ウォッチリストメニューが開けませんでした");
+
+    // The menu container appears before its items finish rendering. Wait for the
+    // actual action, then let Playwright wait for stability instead of forcing a click.
+    const openItem = page.locator('[data-role="menuitem"], [role="menuitem"], [role="row"][aria-label]')
+      .filter({ hasText: /リストを開く|Open list/i }).first();
+    await openItem.click({ timeout: 10000 });
+
+    if (await listAnyRow.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false)) {
+      return;
+    }
+    console.warn(`[watchlist] Open list did not reveal titled rows (attempt ${attempt}/2)`);
   }
+
+  await safeScreenshot(page, "open_list_dialog_not_visible");
+  throw new Error("『リストを開く…』後、一覧が表示されませんでした");
 }
 
 async function closeOpenListDialogIfVisible(page) {
