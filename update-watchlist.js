@@ -18,6 +18,7 @@ const WATCHLIST_2_URL = process.env.WATCHLIST_2_URL;
 
 const WATCHLIST_1_PREFIX = process.env.WATCHLIST_1_NAME || "wl1";
 const WATCHLIST_2_PREFIX = process.env.WATCHLIST_2_NAME || "wl2";
+const RESUME_WATCHLIST_STAMP = (process.env.RESUME_WATCHLIST_STAMP || "").trim();
 
 const DO_DELETE_ALERTS = (process.env.DO_DELETE_ALERTS || "true") === "true";
 const DO_DELETE_WATCHLISTS = (process.env.DO_DELETE_WATCHLISTS || "true") === "true";
@@ -53,7 +54,6 @@ const WORKDIR = path.resolve(process.cwd(), "tmp");
 const OUT1 = path.join(WORKDIR, "wl1.txt");
 const OUT2 = path.join(WORKDIR, "wl2.txt");
 
-let tradingViewLoginRefreshAttempted = false;
 let tradingViewSessionReconnectCount = 0;
 let alertsDebugDumped = false;
 
@@ -476,6 +476,9 @@ async function getSessionDisconnectedDialog(page) {
 async function reconnectTradingViewSessionIfNeeded(page) {
   const dialog = await getSessionDisconnectedDialog(page);
   if (!dialog) return false;
+  if (RESUME_WATCHLIST_STAMP) {
+    throw new Error("TradingView のセッション競合を検知したため、アラート復旧を停止しました。");
+  }
 
   tradingViewSessionReconnectCount += 1;
   const text = ((await dialog.textContent().catch(() => "")) || "").replace(/\s+/g, " ").trim();
@@ -956,7 +959,7 @@ async function clickMenuItemByText(page, re) {
 // Open list dialog / switch list
 // ==============================
 async function openListOpenDialog(page) {
-  const listAnyRow = page.locator(OPEN_LIST_ROW_SELECTOR).first();
+  const listAnyRow = page.locator(OPEN_LIST_ROW_SELECTOR).filter({ visible: true }).first();
   if (await listAnyRow.isVisible().catch(() => false)) return;
 
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -966,8 +969,16 @@ async function openListOpenDialog(page) {
     // The menu container appears before its items finish rendering. Wait for the
     // actual action, then let Playwright wait for stability instead of forcing a click.
     const openItem = page.locator('[data-role="menuitem"], [role="menuitem"], [role="row"][aria-label]')
-      .filter({ hasText: /リストを開く|Open list/i }).first();
-    await openItem.click({ timeout: 10000 });
+      .filter({ hasText: /リストを開く|Open list/i, visible: true }).first();
+    try {
+      await openItem.click({ timeout: 20000 });
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      await reconnectTradingViewSessionIfNeeded(page);
+      console.warn(`[watchlist] Open list action did not become ready (attempt ${attempt}/2)`);
+      await closeAnyMenu(page);
+      continue;
+    }
 
     if (await listAnyRow.waitFor({ state: 'visible', timeout: 10000 }).then(() => true, () => false)) {
       return;
@@ -1705,7 +1716,6 @@ async function loginToTradingView(page, reason = "login required", options = {})
   await waitForNetworkIdleBestEffort(page, "TradingView chart after login");
   await waitForTradingViewReady(page);
   await markOwnedPage(page, UPDATER_TAB_MARKER, "updater");
-  tradingViewLoginRefreshAttempted = true;
   console.log("[login] TradingView login completed.");
 }
 
@@ -3655,6 +3665,9 @@ async function submitAlertDialog(page) {
       }
 
       if (isLimitPromo) {
+        if (RESUME_WATCHLIST_STAMP) {
+          throw new Error("既存リストからの復旧中にアラート上限を検知しました。既存アラートを保持して停止します。");
+        }
         if (promoRecoveryAttempted) {
           throw new Error(
             "watchlist alert の上限モーダルが回復処理後も表示されました。既存管理対象アラートが見つからないか、TradingView側の使用数反映が完了していません"
@@ -3776,213 +3789,35 @@ async function isIndicatorOnChart(page, indicatorName) {
   return found;
 }
 
-async function addIndicatorToChart(page, indicatorName) {
-  console.log(`[indicator] Adding indicator: "${indicatorName}"`);
+async function findIndicatorSearchResult(page, indicatorName) {
   await closeAnyMenu(page);
-  await page.waitForTimeout(300);
-
-  // Broad selector covering current and past TradingView indicator search inputs
-  const SEARCH_INPUT_SELECTOR = [
-    'input[data-role="search"]',
-    'input[placeholder*="Search" i]',
-    'input[placeholder*="検索"]',
-    'input[placeholder*="インジケーター"]',
-    'input[placeholder*="indicator" i]',
-    'input[placeholder*="ストラテジー"]',
-    'input[placeholder*="find" i]',
-    'input[placeholder*="指標"]',
-    'input[placeholder*="metrics" i]',
-    'input[placeholder*="strategies" i]',
-    'input[placeholder*="Indicators" i]',
-  ].join(', ');
-
-  // Container selectors for the indicators dialog panel
-  const INDICATOR_PANEL_SELECTORS = [
-    '[data-name="indicators-dialog"]',
-    '[data-qa-id="indicators-dialog"]',
-    '[data-id="indicators-dialog"]',
-  ].join(', ');
-
-  const isSearchPanelOpen = async () => {
-    if (await page.locator(SEARCH_INPUT_SELECTOR).first().isVisible().catch(() => false)) return true;
-    // Fallback: check if the indicators dialog container is visible
-    if (await page.locator(INDICATOR_PANEL_SELECTORS).first().isVisible().catch(() => false)) return true;
-    // Last resort: scan DOM for the panel title text
-    return page.evaluate(() => {
-      const titles = [
-        'Indicators, metrics, and strategies',
-        'インジケーター、指標、ストラテジー',
-        'インジケーター・指標・ストラテジー',
-      ];
-      return [...document.querySelectorAll('div, span, h1, h2')].some(
-        el => titles.some(t => el.textContent?.trim() === t) && el.offsetParent !== null
-      );
-    }).catch(() => false);
-  };
-
-  // Poll up to maxMs for the search panel to appear
-  const waitForSearchPanel = async (maxMs = 2000) => {
-    const step = 200;
-    for (let elapsed = 0; elapsed < maxMs; elapsed += step) {
-      if (await isSearchPanelOpen()) return true;
-      await page.waitForTimeout(step);
-    }
-    return false;
-  };
-
-  // Open Indicators panel — ordered by specificity / recency
-  const panelBtnCandidates = [
-    page.locator('[data-name="open-indicators-dialog"]').first(),
-    page.locator('[data-qa-id="header-toolbar-indicators"]').first(),
-    page.locator('[data-name="header-toolbar-indicators"]').first(),
-    page.locator('button[aria-label*="インジケーター"]').first(),
-    page.locator('button[aria-label*="Indicators" i]').first(),
-    page.locator('button[aria-label*="Indicator" i]').first(),
-    page.getByText(/^インジケーター$|^Indicators$/).first(),
-  ];
-
-  let panelOpened = false;
-  for (const btn of panelBtnCandidates) {
-    if (!(await btn.isVisible().catch(() => false))) continue;
-    if (!(await safeClick(btn, { timeout: 5000, force: true }))) continue;
-    console.log(`[indicator] Clicked indicator button, waiting for search panel...`);
-    panelOpened = await waitForSearchPanel(2000);
-    if (panelOpened) break;
-  }
-
-  // Fallback: keyboard shortcut '/' (TradingView built-in)
-  if (!panelOpened) {
-    console.log(`[indicator] Button candidates failed, trying '/' shortcut`);
-    // Click chart canvas to ensure keyboard focus is on the chart
-    const chartCanvas = page.locator('canvas').first();
-    await chartCanvas.click({ force: true }).catch(() => {});
-    await page.waitForTimeout(200);
-    await page.keyboard.press('/');
-    panelOpened = await waitForSearchPanel(2000);
-  }
-
-  if (!panelOpened) {
-    await safeScreenshot(page, 'indicator_panel_not_opened');
-    throw new Error(`インジケーターパネルを開けませんでした: "${indicatorName}"`);
-  }
-
-  // Type indicator name in search box
-  let searchInput = page.locator(SEARCH_INPUT_SELECTOR).first();
-  if (!(await searchInput.isVisible().catch(() => false))) {
-    // Panel detected via container/title but standard input selectors don't match.
-    // Try progressively broader selectors to find the search input.
-    const inputFallbacks = [
-      page.locator(`${INDICATOR_PANEL_SELECTORS} input`).first(),
-      page.locator('[role="dialog"]').filter({ hasText: /indicators|インジケーター|metrics|指標/i }).locator('input').first(),
-      page.locator('[class*="dialog"]').filter({ hasText: /indicators|インジケーター/i }).locator('input').first(),
-      page.locator('[class*="Dialog"]').filter({ hasText: /indicators|インジケーター/i }).locator('input').first(),
-    ];
-    for (const inp of inputFallbacks) {
-      if (await inp.isVisible().catch(() => false)) {
-        searchInput = inp;
-        console.log(`[indicator] Found search input via fallback selector`);
-        break;
-      }
-    }
-  }
-  if (!(await searchInput.isVisible().catch(() => false))) {
-    await safeScreenshot(page, 'indicator_search_input_not_found');
-    throw new Error(`インジケーター検索入力が見つかりませんでした: "${indicatorName}"`);
-  }
-  await searchInput.fill(indicatorName);
-  await page.waitForTimeout(1500);
-
-  // Click the matching search result
-  const shortName = indicatorName.split('(')[0].trim();
-  const resultCandidates = [
-    page.locator('[data-name="item-name"]').filter({ hasText: indicatorName }).first(),
-    page.locator('[data-name="item-name"]').filter({ hasText: shortName }).first(),
-    page.locator('[class*="listItem"]').filter({ hasText: indicatorName }).first(),
-    page.locator('[class*="listItem"]').filter({ hasText: shortName }).first(),
-    page.locator('[class*="item"]').filter({ hasText: indicatorName }).first(),
-    page.getByRole('listitem').filter({ hasText: indicatorName }).first(),
-    page.getByRole('listitem').filter({ hasText: shortName }).first(),
-    page.getByText(shortName, { exact: false }).first(),
-  ];
-
-  let added = false;
-  for (const candidate of resultCandidates) {
-    if (!(await candidate.isVisible().catch(() => false))) continue;
-    if (await safeClick(candidate, { timeout: 5000, force: true })) {
-      added = true;
-      console.log(`[indicator] Clicked result for: "${indicatorName}"`);
-      break;
-    }
-  }
-
-  // Close the panel (Escape + close button fallback)
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(800);
-  const closeBtn = page.locator(
-    'button[data-qa-id="close"], button[aria-label="Close"], button[aria-label="閉じる"]'
-  ).first();
-  if (await closeBtn.isVisible().catch(() => false)) {
-    await closeBtn.click().catch(() => {});
-    await page.waitForTimeout(500);
-  }
-
-  if (!added) {
-    await safeScreenshot(page, 'indicator_result_not_found');
-    throw new Error(`インジケーターが検索結果に見つかりませんでした: "${indicatorName}"`);
-  }
-
-  await page.waitForTimeout(2000);
-  console.log(`[indicator] Indicator "${indicatorName}" added to chart`);
+  // TradingView renders hidden toolbar copies alongside the visible button.
+  const button = page.locator('button[data-name="open-indicators-dialog"]:visible').first();
+  await button.click({ timeout: 12000 });
+  const dialog = page.locator('[data-name="indicators-dialog"][role="dialog"]:visible').first();
+  const search = dialog.getByRole('searchbox');
+  await search.fill(indicatorName, { timeout: 12000 });
+  const result = dialog.getByText(indicatorName, { exact: true }).filter({ visible: true }).first();
+  await result.waitFor({ state: 'visible', timeout: 12000 });
+  return { dialog, result };
 }
 
 async function ensureIndicatorOnChart(page, indicatorName) {
   if (!indicatorName) return;
-  console.log(`[indicator] Checking if "${indicatorName}" is on chart`);
-
-  if (await isIndicatorOnChart(page, indicatorName)) {
+  const conditionTitle = getAlertConditionShortName(ALERT_CONDITION_NAME);
+  if (await isIndicatorOnChart(page, indicatorName) || await isIndicatorOnChart(page, conditionTitle)) {
     console.log(`[indicator] Already on chart: "${indicatorName}"`);
     return;
   }
 
-  console.log(`[indicator] Not found on chart, adding: "${indicatorName}"`);
-  await safeScreenshot(page, 'before_add_indicator');
-
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      await addIndicatorToChart(page, indicatorName);
-      if (await isIndicatorOnChart(page, indicatorName)) {
-        console.log(`[indicator] Confirmed on chart after add: "${indicatorName}"`);
-        return;
-      }
-      console.warn(`[indicator] Attempt ${attempt}: added but not yet visible`);
-    } catch (err) {
-      console.warn(`[indicator] Attempt ${attempt} failed: ${err.message}`);
-
-      if (
-        !tradingViewLoginRefreshAttempted &&
-        /インジケーターが検索結果に見つかりません|インジケーター検索入力が見つかりません|インジケーターパネルを開けませんでした/i.test(err.message || "")
-      ) {
-        if (!(TRADINGVIEW_USERNAME && TRADINGVIEW_PASSWORD)) {
-          await safeScreenshot(page, "indicator_missing_login_credentials_missing");
-          throw new Error(
-            "インジケーターが見つかりませんでした。ログイン切れの可能性がありますが、自動ログイン用の TRADINGVIEW_USERNAME または TRADINGVIEW_EMAIL と TRADINGVIEW_PASSWORD が未設定です。手動ログイン後に storage state を更新してください。"
-          );
-        }
-
-        console.warn("[indicator] Private indicator was unavailable; refreshing TradingView login once.");
-        tradingViewLoginRefreshAttempted = true;
-        await loginToTradingView(page, "private indicator unavailable", { force: true });
-        await page.waitForTimeout(1500);
-        continue;
-      }
-
-      if (attempt < 3) await page.waitForTimeout(1500);
-    }
-  }
-
-  // Don't throw — let selectAlertCondition fail with the original error if the indicator truly isn't available
-  console.warn(`[indicator] Could not confirm "${indicatorName}" on chart. Proceeding anyway.`);
+  // A failed search is not evidence that the TradingView session expired.
+  const { dialog, result } = await findIndicatorSearchResult(page, indicatorName);
+  await result.click({ timeout: 6000 });
+  if (await dialog.isVisible()) await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden', timeout: 6000 });
+  console.log(`[indicator] Selected exact result: "${indicatorName}"`);
 }
+
 
 async function createWatchlistAlertIfPossible(page, listName) {
   console.log("Creating alert for:", listName);
@@ -3992,9 +3827,6 @@ async function createWatchlistAlertIfPossible(page, listName) {
     await page.waitForTimeout(4000);
 
     await ensureChartTimeframe(page, ALERT_TIMEFRAME_LABEL || "4 時間");
-
-    // インジケーターがチャートに設定されていない場合は追加する
-    await ensureIndicatorOnChart(page, ALERT_INDICATOR_SCRIPT_NAME);
 
     const chartTf = await getCurrentChartTimeframeText(page);
     console.log(`[alert] chart timeframe before create: "${chartTf}"`);
@@ -4069,6 +3901,7 @@ async function dumpAlertTickerTexts(page) {
   let context;
   let page;
   let deletedAlertsThisRun = false;
+  const resumingAlerts = Boolean(RESUME_WATCHLIST_STAMP);
   const localCdpUrl = validateLocalCdpUrl(TRADINGVIEW_CDP_URL);
   const usesLocalEdge = Boolean(localCdpUrl);
   let storageState = null;
@@ -4079,10 +3912,18 @@ async function dumpAlertTickerTexts(page) {
         "Missing env: TRADINGVIEW_CDP_URL または TRADINGVIEW_STORAGE_STATE または TRADINGVIEW_USERNAME/TRADINGVIEW_PASSWORD"
       );
     }
-    reqEnv("WATCHLIST_1_URL", WATCHLIST_1_URL);
+    if (resumingAlerts) {
+      if (!/^\d{8}_\d{4}$/.test(RESUME_WATCHLIST_STAMP) || !usesLocalEdge || !DO_CREATE_WATCHLIST_ALERT ||
+          WATCHLIST_1_PREFIX === WATCHLIST_2_PREFIX ||
+          ![WATCHLIST_1_PREFIX, WATCHLIST_2_PREFIX].every(prefix => /^[\w-]+$/.test(prefix))) {
+        throw new Error("既存リストからの復旧には、有効な日時・異なる管理対象接頭辞・専用Edge・アラート作成が必要です。");
+      }
+    } else {
+      reqEnv("WATCHLIST_1_URL", WATCHLIST_1_URL);
+    }
     if (DO_CREATE_WATCHLIST_ALERT) validateAlertWebhookUrl(ALERT_WEBHOOK_URL);
 
-    if (TRADINGVIEW_STORAGE_STATE) {
+    if (!resumingAlerts && TRADINGVIEW_STORAGE_STATE) {
       try {
         storageState = parseStorageState(TRADINGVIEW_STORAGE_STATE);
       } catch (err) {
@@ -4093,27 +3934,21 @@ async function dumpAlertTickerTexts(page) {
 
     ensureDir(WORKDIR);
 
-    console.log("WATCHLIST_1_FINAL_NAME:", WATCHLIST_1_FINAL_NAME);
-    console.log("WATCHLIST_2_FINAL_NAME:", WATCHLIST_2_FINAL_NAME);
-
-    console.log("Downloading watchlists...");
-
     const activeLists = [];
-
-    await downloadToFile(WATCHLIST_1_URL, OUT1, "WATCHLIST_1_URL");
-    activeLists.push({
-      path: OUT1,
-      prefix: WATCHLIST_1_PREFIX,
-      finalName: WATCHLIST_1_FINAL_NAME,
-    });
-
-    const hasSecond = await downloadOptionalToFile(WATCHLIST_2_URL, OUT2, "WATCHLIST_2_URL");
-    if (hasSecond) {
-      activeLists.push({
-        path: OUT2,
-        prefix: WATCHLIST_2_PREFIX,
-        finalName: WATCHLIST_2_FINAL_NAME,
-      });
+    if (resumingAlerts) {
+      for (const prefix of [WATCHLIST_1_PREFIX, WATCHLIST_2_PREFIX]) {
+        activeLists.push({ finalName: `${prefix}_${RESUME_WATCHLIST_STAMP}` });
+      }
+      console.log("[alert-recovery] Existing lists:", activeLists.map(list => list.finalName).join(", "));
+    } else {
+      console.log("WATCHLIST_1_FINAL_NAME:", WATCHLIST_1_FINAL_NAME);
+      console.log("WATCHLIST_2_FINAL_NAME:", WATCHLIST_2_FINAL_NAME);
+      console.log("Downloading watchlists...");
+      await downloadToFile(WATCHLIST_1_URL, OUT1, "WATCHLIST_1_URL");
+      activeLists.push({ path: OUT1, finalName: WATCHLIST_1_FINAL_NAME });
+      if (await downloadOptionalToFile(WATCHLIST_2_URL, OUT2, "WATCHLIST_2_URL")) {
+        activeLists.push({ path: OUT2, finalName: WATCHLIST_2_FINAL_NAME });
+      }
     }
 
     console.log(`Active watchlists: ${activeLists.length}`);
@@ -4154,7 +3989,10 @@ async function dumpAlertTickerTexts(page) {
     page.setDefaultNavigationTimeout(NAV_TIMEOUT);
 
     console.log("Opening TradingView...");
-    await page.goto("https://www.tradingview.com/chart/", { waitUntil: "domcontentloaded" });
+    const chartResponse = await page.goto("https://www.tradingview.com/chart/", { waitUntil: "domcontentloaded" });
+    if (resumingAlerts && [401, 403, 429].includes(chartResponse?.status())) {
+      throw new Error(`TradingView のアクセス確認に失敗しました（HTTP ${chartResponse.status()}）。`);
+    }
     await waitForNetworkIdleBestEffort(page, "TradingView startup");
     await waitForTradingViewReady(page);  // 新しい関数を使用
     await markOwnedPage(page, UPDATER_TAB_MARKER, "updater");
@@ -4172,7 +4010,7 @@ async function dumpAlertTickerTexts(page) {
       await closeOfferPopup(page);
     }
 
-    if (await ensureTradingViewLoggedIn(page)) {
+    if (!resumingAlerts && await ensureTradingViewLoggedIn(page)) {
       if (await isOfferPopupVisible(page)) {
         console.log("[offer-popup] offer popup detected after login, closing...");
         await safeScreenshot(page, "offer_popup_after_login");
@@ -4185,7 +4023,20 @@ async function dumpAlertTickerTexts(page) {
       throw new Error("TradingView がログイン状態ではありません");
     }
 
-    if (DO_DELETE_ALERTS) {
+    if (resumingAlerts) {
+      await page.locator('button[aria-label*="Logged in" i], button[aria-label*="ログイン中"]')
+        .filter({ visible: true }).first().waitFor({ state: "visible", timeout: 10000 });
+      for (const list of activeLists) await assertWatchlistExists(page, list.finalName);
+      await assertNoManagedAlertsRemain(page, [WATCHLIST_1_PREFIX, WATCHLIST_2_PREFIX]);
+    }
+
+    // Check the alert script before any managed watchlists or alerts are replaced.
+    if (DO_CREATE_WATCHLIST_ALERT) {
+      await ensureChartTimeframe(page, ALERT_TIMEFRAME_LABEL);
+      await ensureIndicatorOnChart(page, ALERT_INDICATOR_SCRIPT_NAME);
+    }
+
+    if (!resumingAlerts && DO_DELETE_ALERTS) {
       console.log("Before delete: alert ticker dump");
       await dumpAlertTickerTexts(page);
 
@@ -4199,7 +4050,7 @@ async function dumpAlertTickerTexts(page) {
       deletedAlertsThisRun = true;
     }
 
-    if (DO_DELETE_WATCHLISTS && DO_IMPORT_WATCHLISTS && activeLists.length > 0) {
+    if (!resumingAlerts && DO_DELETE_WATCHLISTS && DO_IMPORT_WATCHLISTS && activeLists.length > 0) {
       // TradingView は最後の作成済みウォッチリストを削除できない。
       // 新しい1件を先に作成し、古い管理対象を削除できる状態を維持する。
       const anchorList = activeLists[0];
@@ -4209,7 +4060,7 @@ async function dumpAlertTickerTexts(page) {
       importedFinalNames.add(anchorList.finalName);
     }
 
-    if (DO_DELETE_WATCHLISTS) {
+    if (!resumingAlerts && DO_DELETE_WATCHLISTS) {
       console.log("Deleting old watchlists...");
       const protectedNames = DO_IMPORT_WATCHLISTS
         ? activeLists.map(list => list.finalName)
@@ -4218,7 +4069,7 @@ async function dumpAlertTickerTexts(page) {
       await deleteManagedWatchlistsByPrefix(page, WATCHLIST_2_PREFIX, { protectedNames });
     }
 
-    if (DO_IMPORT_WATCHLISTS) {
+    if (!resumingAlerts && DO_IMPORT_WATCHLISTS) {
       console.log("Importing watchlists...");
       for (const list of activeLists) {
         if (importedFinalNames.has(list.finalName)) {

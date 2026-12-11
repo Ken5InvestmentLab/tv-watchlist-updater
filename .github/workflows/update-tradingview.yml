@@ -4,6 +4,11 @@ on:
   repository_dispatch:
     types: [build_complete]
   workflow_dispatch:
+    inputs:
+      resume_watchlist_stamp:
+        description: 'Create alerts on two existing managed lists (YYYYMMDD_HHmm); leave blank for a normal update'
+        required: false
+        type: string
 
 concurrency:
   group: tv-watchlist-updater
@@ -49,6 +54,7 @@ jobs:
           ALERT_TIMEFRAME_LABEL: ${{ vars.ALERT_TIMEFRAME_LABEL }}
           TRADINGVIEW_ALERT_WEBHOOK_URL: ${{ secrets.TRADINGVIEW_ALERT_WEBHOOK_URL }}
           TRADINGVIEW_CDP_URL: http://127.0.0.1:9223
+          RESUME_WATCHLIST_STAMP: ${{ inputs.resume_watchlist_stamp }}
         run: npm run update
 
       - name: Upload debug screenshots
