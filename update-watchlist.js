@@ -3370,46 +3370,39 @@ async function verifyAlertIntervalIsSameAsChart(page) {
 // ==============================
 // Create alert helpers
 // ==============================
-async function clickAddAlertToList(page) {
-  const re = /リストに(高度な)?アラートを追加|Add( advanced)? alert( to list)?|アラートを追加/i;
+async function clickAddAlertToList(page, listName) {
+  const actionName = /^(?:Add (?:advanced )?alert(?: (?:on|to) (?:the )?list)?|リストに(?:高度な)?アラートを追加)[.…\s]*$/i;
+  const dialogTitle = page.getByText(/^(?:Create alert on|アラートを作成)/i)
+    .filter({ visible: true }).first();
 
-  for (let i = 0; i < 16; i++) {
-    await page.waitForTimeout(1200);
-
-    const opened = await openWatchlistMenuHard(page, 6);
-    if (!opened) continue;
-
-    const itemCandidates = [
-      page.getByRole("menuitem", { name: re }).first(),
-      page.locator('[role="menuitem"]').filter({ hasText: re }).first(),
-      page.locator('[data-role="menuitem"]').filter({ hasText: re }).first(),
-      page.locator('tr[data-role="menuitem"]').filter({ hasText: re }).first(),
-      page.locator('div[data-role="menuitem"]').filter({ hasText: re }).first(),
-      page.locator('div[class*="item"]').filter({ hasText: re }).first(),
-      page.locator('button').filter({ hasText: re }).first(),
-      page.locator('span').filter({ hasText: re }).first(),
-      page.getByText(re).first(),
-    ];
-
-    for (const item of itemCandidates) {
-      const visible = await item.isVisible().catch(() => false);
-      if (!visible) continue;
-
-      await item.scrollIntoViewIfNeeded().catch(() => { });
-      const ok = await clickBestEffort(item, 8000);
-      if (ok) {
-        await page.waitForTimeout(1200);
-        return true;
-      }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await handleUnexpectedDialogs(page);
+    if (await dialogTitle.isVisible()) return;
+    await openWatchlistMenuHard(page, 6);
+    const item = page.getByRole('row', { name: actionName })
+      .or(page.getByRole('menuitem', { name: actionName }))
+      .filter({ visible: true }).first();
+    try {
+      await item.waitFor({ state: 'visible', timeout: 12000 });
+      const label = item.getByRole('gridcell', { name: actionName }).filter({ visible: true }).first();
+      await (await label.isVisible() ? label : item).click({ timeout: 8000 });
+      await dialogTitle.waitFor({ state: 'visible', timeout: 12000 });
+      console.log(`[alert] Create dialog opened for ${listName}`);
+      return;
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      await reconnectTradingViewSessionIfNeeded(page);
+      if (await isTradingViewLoginRequired(page) || await isWatchlistPromoDialogVisible(page)) throw error;
+      console.warn(`[alert] Create dialog did not open (attempt ${attempt}/2): ${error.message.split('\n')[0]}`);
+      await safeScreenshot(page, `alert_create_dialog_wait_${attempt}`);
+      await closeAnyMenu(page);
     }
-
-    console.log(`Add-alert menu not visible yet. retry=${i + 1}`);
-    await closeAnyMenu(page);
   }
 
-  await safeScreenshot(page, "click_add_alert_to_list_failed");
-  throw new Error("『リストにアラートを追加…』がメニュー内に見つかりませんでした");
+  await safeScreenshot(page, 'click_add_alert_to_list_failed');
+  throw new Error(`ウォッチリストのアラート作成画面を開けませんでした: ${listName}`);
 }
+
 
 function compactText(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
@@ -3837,7 +3830,7 @@ async function createWatchlistAlertIfPossible(page, listName) {
       `[before-create] watchlist="${beforeHeader.text}" icons=${beforeHeader.iconCount}`
     );
 
-    await clickAddAlertToList(page);
+    await clickAddAlertToList(page, listName);
     await ensureAlertTargetList(page, listName);
     await logAlertIntervalState(page, `dialog-opened-${listName}`);
 
