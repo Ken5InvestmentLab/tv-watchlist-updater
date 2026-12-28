@@ -16,7 +16,7 @@ notification defaults are not reliable and are never used as the configuration.
 
 This repository is set up for API-key-free auto-repair through Codex app automation.
 
-1. Keep the existing Codex app automation `tv-watchlist-codex-30` active.
+1. Preserve the configured state of the Codex app automation `tv-watchlist-codex-30`. Only its owner decides when to resume it.
 2. The automation checks open `auto-fix-needed` issues and the latest updater run at 09:30 JST on weekdays. If that run is still in progress, it waits up to 15 minutes before judging the result.
 3. GitHub Actions does not run `openai/codex-action` and does not require `OPENAI_API_KEY`.
 4. When `TV Watchlist Update (Playwright)` fails, `Auto-Fix Issue on Failure` creates an `auto-fix-needed` issue for that run. An older open issue does not block the new failure report; screenshot collection is best-effort.
@@ -24,7 +24,7 @@ This repository is set up for API-key-free auto-repair through Codex app automat
 6. With GitHub repository variable `AUTOFIX_AUTO_MERGE=true`, Codex verifies the repair, commits and pushes directly to `main`, then dispatches one updater retry and checks its result. PRs are not created.
 7. If the variable is missing or differs from `true`, Codex stops after investigation and local preparation without automatic push or retry.
 8. A completed update is not repeated to recover a notification or screenshot failure. Notification-only resends use `resend-success-notification.yml` with the original run ID.
-9. Repairs stop after two attempts in 30 minutes, four in one hour, or three for the same incident. The local ignored state file keeps retry IDs and prevents duplicate dispatches; login/OTP/CAPTCHA and session conflicts require manual recovery.
+9. Repairs stop after two attempts in 30 minutes, four in one hour, or three for the same incident. The local ignored state file keeps retry IDs and prevents duplicate dispatches. For a disconnected session, the monitor may use the dedicated Edge profile under its repair lock and record up to three direct `Connect` attempts per incident. Login prompts, OTP, CAPTCHA, access denial and unresolved conflicts require manual intervention.
 
 See [the automatic repair procedure](.github/codex/updater-autofix.md). Keep this
 PC and the Codex app running for the local monitor and self-hosted updater.
@@ -43,7 +43,7 @@ gh variable delete AUTOFIX_AUTO_MERGE --repo Ken5InvestmentLab/tv-watchlist-upda
 
 ## TradingView login fallback
 
-The updater first uses `TRADINGVIEW_STORAGE_STATE`. If that session is no longer logged in, it can try an automatic login when these optional GitHub Secrets are configured:
+Only standalone runs without Edge CDP use `TRADINGVIEW_STORAGE_STATE` and the optional login fallback:
 
 - `TRADINGVIEW_USERNAME` or `TRADINGVIEW_EMAIL`
 - `TRADINGVIEW_PASSWORD`
@@ -70,10 +70,10 @@ GitHub secrets as before.
 
 If the dedicated profile is not signed in but a freshly captured local
 `storageState.json` is available, run `node scripts/seed-local-chrome-session.js`
-once to restore the TradingView session into it. Scheduled runs also seed a
-missing dedicated-profile session from `TRADINGVIEW_STORAGE_STATE` without
-overwriting a live session.
+once to restore the TradingView session into it. Scheduled updates and repairs
+require a signed-in profile and stop if interactive authentication is needed.
 
 The updater creates its own tab and closes only that updater-owned tab. If
 another device disconnects the TradingView session, it detects the
-`Session disconnected` dialog and clicks `Connect` up to three times.
+`Session disconnected` dialog and clicks `Connect` up to three times per run
+across all updater tabs. This also applies when resuming alerts on existing lists.

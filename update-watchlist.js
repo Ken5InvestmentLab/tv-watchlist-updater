@@ -3,7 +3,8 @@ const path = require("path");
 const { chromium } = require("playwright");
 const { validateAlertWebhookUrl, configureAlertWebhook } = require("./alert-webhook");
 const { countAlertText, hasAlertDeletionProgress, isExcludedAlertText } = require("./alert-delete-logic");
-const { parseStorageState, seedCdpContextFromStorageState } = require("./storage-state");
+const { parseStorageState } = require("./storage-state");
+const { assertDedicatedEdge, assertSignedInChart, createSessionRecovery, SessionStop } = require("./session-recovery");
 
 // ==============================
 // ENV
@@ -54,7 +55,7 @@ const WORKDIR = path.resolve(process.cwd(), "tmp");
 const OUT1 = path.join(WORKDIR, "wl1.txt");
 const OUT2 = path.join(WORKDIR, "wl2.txt");
 
-let tradingViewSessionReconnectCount = 0;
+const ownedEdgePages = new WeakSet();
 let alertsDebugDumped = false;
 
 function validateLocalCdpUrl(value) {
@@ -171,6 +172,7 @@ async function getOrCreateUpdaterPage(
     if (!owned) continue;
 
     console.log(`[cdp] reusing the existing ${label}-owned tab`);
+    ownedEdgePages.add(candidate);
     return candidate;
   }
 
@@ -185,6 +187,7 @@ async function getOrCreateUpdaterPage(
     UPDATER_TAB_SCAN_TIMEOUT_MS
   );
   console.log(`[cdp] created one ${label}-owned tab`);
+  ownedEdgePages.add(page);
   return page;
 }
 
@@ -456,57 +459,19 @@ async function findMenuItemByRole(page, nameRegex) {
   return null;
 }
 
-async function getSessionDisconnectedDialog(page) {
-  const dialogs = page.locator('[role="dialog"]');
-  const count = Math.min(await dialogs.count().catch(() => 0), 10);
+const reconnectTradingViewSessionIfNeeded = createSessionRecovery({
+  isOwned: page => Boolean(TRADINGVIEW_CDP_URL) && ownedEdgePages.has(page),
+  limit: TRADINGVIEW_SESSION_RECONNECT_MAX,
+});
 
-  for (let i = 0; i < count; i++) {
-    const dialog = dialogs.nth(i);
-    if (!(await dialog.isVisible().catch(() => false))) continue;
-
-    const text = ((await dialog.textContent().catch(() => "")) || "").replace(/\s+/g, " ").trim();
-    if (/Session disconnected|account was accessed from another browser or device|only one active session/i.test(text)) {
-      return dialog;
-    }
+async function checkChartSession(page, response) {
+  if (!TRADINGVIEW_CDP_URL) return;
+  if (!ownedEdgePages.has(page)) throw new SessionStop("専用Edgeの管理タブを確認できません。");
+  if ([401, 403, 429].includes(response?.status())) {
+    throw new SessionStop(`TradingView のアクセス確認に失敗しました（HTTP ${response.status()}）。`);
   }
-
-  return null;
-}
-
-async function reconnectTradingViewSessionIfNeeded(page) {
-  const dialog = await getSessionDisconnectedDialog(page);
-  if (!dialog) return false;
-  if (RESUME_WATCHLIST_STAMP) {
-    throw new Error("TradingView のセッション競合を検知したため、アラート復旧を停止しました。");
-  }
-
-  tradingViewSessionReconnectCount += 1;
-  const text = ((await dialog.textContent().catch(() => "")) || "").replace(/\s+/g, " ").trim();
-  console.warn(
-    `[session] TradingView session disconnected (${tradingViewSessionReconnectCount}/${TRADINGVIEW_SESSION_RECONNECT_MAX}): ${text.slice(0, 300)}`
-  );
-  await safeScreenshot(page, `session_disconnected_${tradingViewSessionReconnectCount}`);
-
-  if (tradingViewSessionReconnectCount > TRADINGVIEW_SESSION_RECONNECT_MAX) {
-    throw new Error(
-      `TradingView session disconnected more than ${TRADINGVIEW_SESSION_RECONNECT_MAX} times. Avoid using the same TradingView account on another device while the updater is running.`
-    );
-  }
-
-  const connectBtn = dialog.getByRole('button', { name: /^Connect$/i }).first();
-  if (!(await connectBtn.isVisible().catch(() => false))) {
-    throw new Error("TradingView session disconnected, but the Connect button was not found.");
-  }
-
-  await connectBtn.click({ force: true, timeout: 8000 });
-  await page.waitForTimeout(2500);
-
-  if (await getSessionDisconnectedDialog(page)) {
-    throw new Error("TradingView session reconnect was attempted, but the Session disconnected dialog is still visible.");
-  }
-
-  console.log("[session] TradingView session reconnected via Connect.");
-  return true;
+  await assertSignedInChart(page);
+  await reconnectTradingViewSessionIfNeeded(page);
 }
 
 async function handleUnexpectedDialogs(page) {
@@ -814,7 +779,7 @@ async function getClickInterceptorInfo(page, locator) {
 }
 
 async function dismissWatchlistClickInterceptors(page, button) {
-  await handleUnexpectedDialogs(page).catch(() => false);
+  await handleUnexpectedDialogs(page);
 
   let interceptor = await getClickInterceptorInfo(page, button);
   if (!interceptor) return false;
@@ -1066,7 +1031,7 @@ async function switchWatchlistTo(page, listName) {
   // 切り替え確認（最大20秒）
   let ok = false;
   for (let i = 0; i < 20; i++) {
-    await handleUnexpectedDialogs(page).catch(() => false);
+    await handleUnexpectedDialogs(page);
     const cur = await getCurrentWatchlistTitle(page);
     console.log(`[switch] current="${cur}", target="${listName}"`);
     if (cur === listName || cur.includes(listName)) {
@@ -1650,6 +1615,7 @@ function tradingViewPasswordInputs(page) {
 }
 
 async function loginToTradingView(page, reason = "login required", options = {}) {
+  if (TRADINGVIEW_CDP_URL) throw new SessionStop("専用EdgeでTradingViewへのログインが必要です。");
   if (!TRADINGVIEW_USERNAME || !TRADINGVIEW_PASSWORD) {
     await safeScreenshot(page, "tradingview_login_credentials_missing");
     throw new Error(
@@ -2271,8 +2237,9 @@ async function refreshAlertsPanelForVerification(
   label = "updater"
 ) {
   console.log("[alert-delete] count unchanged; refreshing TradingView Alerts panel once");
-  await page.reload({ waitUntil: "domcontentloaded" });
+  const response = await page.reload({ waitUntil: "domcontentloaded" });
   await waitForNetworkIdleBestEffort(page, "Alerts verification refresh");
+  await checkChartSession(page, response);
   await waitForTradingViewReady(page);
   await markOwnedPage(page, marker, label);
   await ensureAlertsPanelOpen(page);
@@ -2393,6 +2360,7 @@ async function deleteManagedAlerts(page, prefixes, options = {}) {
           }
         }
       } catch (refreshError) {
+        if (refreshError instanceof SessionStop) throw refreshError;
         console.warn(`[alert-delete] Alerts panel refresh failed: ${refreshError.message}`);
       }
     }
@@ -2469,6 +2437,7 @@ async function openWatchlistMenuHard(page, retryCount = 8) {
       // 1. 通常クリックを試行
       // 手動でどこを押しても開くとのことなので、まずはボタン中央をクリック
       await dismissWatchlistClickInterceptors(page, button).catch(err => {
+        if (err instanceof SessionStop) throw err;
         console.warn(`[menu] blocking overlay cleanup failed: ${err.message}`);
       });
 
@@ -2511,6 +2480,7 @@ async function openWatchlistMenuHard(page, retryCount = 8) {
           console.warn(`[menu] ${attempt.name} failed: ${err.message}`);
           if (/intercepts pointer events|subtree intercepts pointer events/i.test(err.message || '')) {
             await dismissWatchlistClickInterceptors(page, button).catch(cleanupErr => {
+              if (cleanupErr instanceof SessionStop) throw cleanupErr;
               console.warn(`[menu] interceptor cleanup after failed click failed: ${cleanupErr.message}`);
             });
           }
@@ -2520,6 +2490,7 @@ async function openWatchlistMenuHard(page, retryCount = 8) {
       console.warn('[menu] all watchlist menu click strategies failed in this attempt');
       continue;
     } catch (err) {
+      if (err instanceof SessionStop) throw err;
       console.error(`[menu] 試行 ${i + 1} 中にエラー: ${err.message}`);
     }
     await page.waitForTimeout(1000);
@@ -2784,8 +2755,9 @@ async function recoverManagedAlertSlot(page) {
   let deletedCount = 0;
   try {
     console.log("[promo-recovery] opening an updater-owned page to rescan active alerts");
-    await recoveryPage.goto(page.url(), { waitUntil: "domcontentloaded" });
+    const response = await recoveryPage.goto(page.url(), { waitUntil: "domcontentloaded" });
     await waitForNetworkIdleBestEffort(recoveryPage, "alert recovery");
+    await checkChartSession(recoveryPage, response);
     await waitForTradingViewReady(recoveryPage);
     await markOwnedPage(recoveryPage, UPDATER_RECOVERY_TAB_MARKER, "alert-recovery");
     await logAlertsDebugState(recoveryPage, "promo-recovery-before");
@@ -2806,6 +2778,7 @@ async function recoverManagedAlertSlot(page) {
   } finally {
     await releaseUpdaterPage(recoveryPage, null, true);
   }
+  await checkChartSession(page);
 
   if (deletedCount > 0) {
     console.log(`[promo-recovery] deleted=${deletedCount}; waiting ${ALERT_SLOT_RELEASE_WAIT_MS}ms for TradingView slot release`);
@@ -3916,7 +3889,7 @@ async function dumpAlertTickerTexts(page) {
     }
     if (DO_CREATE_WATCHLIST_ALERT) validateAlertWebhookUrl(ALERT_WEBHOOK_URL);
 
-    if (!resumingAlerts && TRADINGVIEW_STORAGE_STATE) {
+    if (!usesLocalEdge && TRADINGVIEW_STORAGE_STATE) {
       try {
         storageState = parseStorageState(TRADINGVIEW_STORAGE_STATE);
       } catch (err) {
@@ -3949,6 +3922,7 @@ async function dumpAlertTickerTexts(page) {
     const importedFinalNames = new Set();
 
     if (usesLocalEdge) {
+      assertDedicatedEdge(localCdpUrl);
       console.log("Connecting to the local Edge debugging endpoint...");
       browser = await chromium.connectOverCDP(localCdpUrl);
       context = browser.contexts()[0];
@@ -3958,12 +3932,6 @@ async function dumpAlertTickerTexts(page) {
       // Reuse the updater-owned tab when a previous run was interrupted.
       // Never navigate or close a tab that belongs to the user.
       page = await getOrCreateUpdaterPage(context);
-      const seedResult = await seedCdpContextFromStorageState(context, page, storageState);
-      if (seedResult.seeded) {
-        console.log(
-          `[login] Seeded the dedicated Edge profile with ${seedResult.cookieCount} cookies and ${seedResult.originCount} local-storage origin(s).`,
-        );
-      }
     } else {
       console.log("Launching Playwright...");
       browser = await chromium.launch({
@@ -3983,18 +3951,10 @@ async function dumpAlertTickerTexts(page) {
 
     console.log("Opening TradingView...");
     const chartResponse = await page.goto("https://www.tradingview.com/chart/", { waitUntil: "domcontentloaded" });
-    if (resumingAlerts && [401, 403, 429].includes(chartResponse?.status())) {
-      throw new Error(`TradingView のアクセス確認に失敗しました（HTTP ${chartResponse.status()}）。`);
-    }
     await waitForNetworkIdleBestEffort(page, "TradingView startup");
+    await checkChartSession(page, chartResponse);
     await waitForTradingViewReady(page);  // 新しい関数を使用
     await markOwnedPage(page, UPDATER_TAB_MARKER, "updater");
-
-    // A different device can invalidate the TradingView session while this
-    // The local Edge remains open. Reclaim the TradingView session before any mutation.
-    if (await reconnectTradingViewSessionIfNeeded(page)) {
-      await waitForTradingViewReady(page);
-    }
 
     // オファー / フラッシュセール ポップアップを proactive に閉じる
     if (await isOfferPopupVisible(page)) {
@@ -4003,7 +3963,7 @@ async function dumpAlertTickerTexts(page) {
       await closeOfferPopup(page);
     }
 
-    if (!resumingAlerts && await ensureTradingViewLoggedIn(page)) {
+    if (!usesLocalEdge && await ensureTradingViewLoggedIn(page)) {
       if (await isOfferPopupVisible(page)) {
         console.log("[offer-popup] offer popup detected after login, closing...");
         await safeScreenshot(page, "offer_popup_after_login");
@@ -4017,8 +3977,6 @@ async function dumpAlertTickerTexts(page) {
     }
 
     if (resumingAlerts) {
-      await page.locator('button[aria-label*="Logged in" i], button[aria-label*="ログイン中"]')
-        .filter({ visible: true }).first().waitFor({ state: "visible", timeout: 10000 });
       for (const list of activeLists) await assertWatchlistExists(page, list.finalName);
       await assertNoManagedAlertsRemain(page, [WATCHLIST_1_PREFIX, WATCHLIST_2_PREFIX]);
     }
