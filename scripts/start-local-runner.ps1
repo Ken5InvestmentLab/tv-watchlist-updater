@@ -20,5 +20,7 @@ if ($runnerAlreadyStarted) {
   exit 0
 }
 
-Start-Process -FilePath "cmd.exe" -ArgumentList "/c", $runCommand -WorkingDirectory $runnerRoot -WindowStyle Hidden
+# The runner writes its self-update batch file as UTF-8 with absolute paths.
+# Use UTF-8 in this console only so cmd can resolve the Japanese clone path.
+Start-Process -FilePath "cmd.exe" -ArgumentList "/d /c chcp 65001 >nul && `"$runCommand`"" -WorkingDirectory $runnerRoot -WindowStyle Hidden
 Write-Output "Local GitHub Actions runner started."

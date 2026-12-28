@@ -49,6 +49,11 @@ test("runner setup keeps logon startup and installs the daily readiness task", (
   assert.match(setupScript, /powershell\.exe -NoProfile -WindowStyle Hidden/);
 });
 
+test("the local runner uses UTF-8 for generated self-update scripts with Japanese paths", () => {
+  const launcher = readRepoFile("scripts/start-local-runner.ps1");
+  assert.match(launcher, /Start-Process -FilePath "cmd\.exe"[^\r\n]*chcp 65001 >nul && [^\r\n]*\$runCommand/);
+});
+
 test("Edge launcher uses and repairs only the updater-owned non-default profile", () => {
   const launcher = readRepoFile("scripts/start-tradingview-chrome.ps1");
   const edgeCheck = readRepoFile("scripts/ensure-tradingview-edge.ps1");
